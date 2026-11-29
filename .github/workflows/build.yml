@@ -1,0 +1,2859 @@
+# =============================================================================
+#  HesabYar (حسابیار) — Fully self-contained CI build
+#  Generates the ENTIRE Android project inline (no other files needed):
+#    • Dark black + bright-blue Material design, full RTL Persian UI
+#    • Screens: Dashboard / Transactions / Add-Edit / Reports / Categories / Settings
+#    • SQLite storage, categories, search & filters, 6-month bar chart
+#    • Persian digits, تومان/ریال units
+#    • کاملاً شمسی: همهٔ تاریخ‌ها، ماه‌ها، مرز ماه‌های گزارش‌ها و انتخابگر تاریخ
+#      (JalaliDatePickerDialog) بر پایهٔ تقویم هجری شمسی
+#    • Launcher icon generated in pure Python: black tile + bright blue "mk"
+#  Outputs: HesabYar-debug-APK + HesabYar-release-APK (debug-signed, installable)
+# =============================================================================
+name: Build HesabYar APKs
+
+on:
+  push:
+    branches:
+      - '**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hesabyar-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Generate project → build debug & release APKs
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Generate the complete HesabYar project (code, resources, icons)
+        run: |
+          mkdir -p .generated
+          cat > .generated/generate_project.py <<'HESABYAR_PROJECT_GENERATOR'
+          import math
+          import struct
+          import zlib
+          from pathlib import Path
+
+          ROOT = Path(".")
+          MAIN = ROOT / "app" / "src" / "main"
+          RES = MAIN / "res"
+
+          FILES = {}
+
+          FILES["settings.gradle"] = r"""pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "HesabYar"
+          include ':app'
+          """
+
+          FILES["build.gradle"] = r"""plugins {
+              id 'com.android.application' version '8.4.2' apply false
+          }
+          """
+
+          FILES["gradle.properties"] = r"""org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          android.enableJetifier=false
+          """
+
+          FILES["app/build.gradle"] = r"""plugins {
+              id 'com.android.application'
+          }
+
+          android {
+              namespace 'com.hesabyar.app'
+              compileSdk 34
+
+              defaultConfig {
+                  applicationId "com.hesabyar.app"
+                  minSdk 21
+                  targetSdk 34
+                  versionCode 1
+                  versionName "1.0.0"
+              }
+
+              buildTypes {
+                  release {
+                      minifyEnabled false
+                      signingConfig signingConfigs.debug
+                      proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+                  }
+              }
+
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+
+              lint {
+                  abortOnError false
+                  checkReleaseBuilds false
+              }
+          }
+
+          dependencies {
+              implementation 'androidx.appcompat:appcompat:1.6.1'
+              implementation 'com.google.android.material:material:1.11.0'
+              implementation 'androidx.constraintlayout:constraintlayout:2.1.4'
+              implementation 'androidx.recyclerview:recyclerview:1.3.2'
+              implementation 'androidx.core:core:1.12.0'
+          }
+          """
+
+          FILES["app/proguard-rules.pro"] = r"""# HesabYar — release builds are debug-signed and unminified.
+          """
+
+          FILES["app/src/main/AndroidManifest.xml"] = r"""<?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <application
+                  android:allowBackup="true"
+                  android:icon="@mipmap/ic_launcher"
+                  android:label="@string/app_name"
+                  android:roundIcon="@mipmap/ic_launcher_round"
+                  android:supportsRtl="true"
+                  android:theme="@style/Theme.HesabYar">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+
+                  <activity
+                      android:name=".TransactionsActivity"
+                      android:exported="false"/>
+
+                  <activity
+                      android:name=".AddEditActivity"
+                      android:exported="false"
+                      android:windowSoftInputMode="adjustResize"/>
+
+                  <activity
+                      android:name=".ReportsActivity"
+                      android:exported="false"/>
+
+                  <activity
+                      android:name=".CategoriesActivity"
+                      android:exported="false"/>
+
+                  <activity
+                      android:name=".SettingsActivity"
+                      android:exported="false"/>
+              </application>
+          </manifest>
+          """
+
+          FILES["app/src/main/res/values/colors.xml"] = r"""<?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="background">#0A0D12</color>
+              <color name="surface">#10141C</color>
+              <color name="card">#151B26</color>
+              <color name="stroke">#232B38</color>
+              <color name="accent">#00A6FF</color>
+              <color name="accentDark">#0072B8</color>
+              <color name="onAccent">#04121F</color>
+              <color name="textPrimary">#F2F5FA</color>
+              <color name="textSecondary">#8A93A5</color>
+              <color name="income">#2ECC71</color>
+              <color name="expense">#FF5C5C</color>
+              <color name="ic_launcher_background">#000000</color>
+          </resources>
+          """
+
+          FILES["app/src/main/res/values/themes.xml"] = r"""<?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <style name="Theme.HesabYar" parent="Theme.MaterialComponents.NoActionBar">
+                  <item name="colorPrimary">@color/accent</item>
+                  <item name="colorPrimaryVariant">@color/accentDark</item>
+                  <item name="colorOnPrimary">@color/onAccent</item>
+                  <item name="colorSecondary">@color/accent</item>
+                  <item name="colorOnSecondary">@color/onAccent</item>
+                  <item name="android:colorBackground">@color/background</item>
+                  <item name="colorSurface">@color/surface</item>
+                  <item name="colorOnSurface">@color/textPrimary</item>
+                  <item name="colorError">@color/expense</item>
+                  <item name="android:statusBarColor">@color/background</item>
+                  <item name="android:navigationBarColor">@color/background</item>
+                  <item name="android:windowLightStatusBar">false</item>
+                  <item name="textInputStyle">@style/Widget.MaterialComponents.TextInputLayout.OutlinedBox</item>
+              </style>
+          </resources>
+          """
+
+          FILES["app/src/main/res/values/strings.xml"] = r"""<?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="app_name">حسابیار</string>
+              <string name="app_subtitle">مدیریت سادهٔ درآمد و هزینه</string>
+              <string name="balance">موجودی کل</string>
+              <string name="current_month">ماه جاری</string>
+              <string name="month_income">درآمد این ماه</string>
+              <string name="month_expense">هزینه این ماه</string>
+              <string name="recent">تراکنش‌های اخیر</string>
+              <string name="see_all">همه</string>
+              <string name="empty_transactions">هنوز تراکنشی ثبت نشده است</string>
+              <string name="nav_transactions">تراکنش‌ها</string>
+              <string name="nav_reports">گزارش‌ها</string>
+              <string name="nav_categories">دسته‌ها</string>
+              <string name="transactions_title">تراکنش‌ها</string>
+              <string name="search_hint">جستجو در عنوان، دسته یا یادداشت…</string>
+              <string name="filter_all">همه</string>
+              <string name="filter_income">درآمد</string>
+              <string name="filter_expense">هزینه</string>
+              <string name="add_title">تراکنش جدید</string>
+              <string name="edit_title">ویرایش تراکنش</string>
+              <string name="add_tx">افزودن تراکنش</string>
+              <string name="type_expense">هزینه</string>
+              <string name="type_income">درآمد</string>
+              <string name="amount_hint">مبلغ</string>
+              <string name="title_hint">عنوان</string>
+              <string name="category_hint">دسته‌بندی</string>
+              <string name="date_hint">تاریخ</string>
+              <string name="note_hint">یادداشت (اختیاری)</string>
+              <string name="save">ذخیره</string>
+              <string name="delete">حذف</string>
+              <string name="cancel">انصراف</string>
+              <string name="ok">تأیید</string>
+              <string name="today">امروز</string>
+              <string name="saved">ذخیره شد</string>
+              <string name="deleted">حذف شد</string>
+              <string name="error_amount">مبلغ معتبر وارد کنید</string>
+              <string name="error_title">عنوان را وارد کنید</string>
+              <string name="error_category">نام دسته را وارد کنید</string>
+              <string name="delete_tx_confirm">این تراکنش حذف شود؟</string>
+              <string name="delete_cat_confirm">این دسته حذف شود؟ (تراکنش‌ها حفظ می‌شوند)</string>
+              <string name="categories_title">دسته‌بندی‌ها</string>
+              <string name="new_category_hint">نام دستهٔ جدید</string>
+              <string name="add">افزودن</string>
+              <string name="cat_income_label">دستهٔ درآمد</string>
+              <string name="cat_expense_label">دستهٔ هزینه</string>
+              <string name="reports_title">گزارش‌ها</string>
+              <string name="net">تراز ماه</string>
+              <string name="by_category">هزینه‌ها بر اساس دسته</string>
+              <string name="no_data">داده‌ای برای نمایش نیست</string>
+              <string name="legend_income">درآمد</string>
+              <string name="legend_expense">هزینه</string>
+              <string name="settings_title">تنظیمات</string>
+              <string name="currency_unit">واحد پول</string>
+              <string name="toman">تومان</string>
+              <string name="rial">ریال</string>
+              <string name="data_section">داده‌ها</string>
+              <string name="clear_all">حذف همهٔ تراکنش‌ها</string>
+              <string name="clear_confirm">همهٔ تراکنش‌ها برای همیشه حذف شوند؟</string>
+              <string name="about">درباره</string>
+              <string name="about_text">حسابیار نسخهٔ ۱٫۰٫۰\nحساب‌دستی شخصی با تقویم شمسی؛ ساده، سریع و کاملاً آفلاین.\nطراحی و توسعه: mk</string>
+              <string name="delete_desc">حذف</string>
+          </resources>
+          """
+
+          FILES["app/src/main/res/drawable/ic_add.xml"] = r"""<?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp"
+              android:height="24dp"
+              android:viewportWidth="24"
+              android:viewportHeight="24">
+              <path
+                  android:fillColor="#FF04121F"
+                  android:pathData="M19,13h-6v6h-2v-6H5v-2h6V5h2v6h6v-2z"/>
+          </vector>
+          """
+
+          FILES["app/src/main/res/drawable/ic_back.xml"] = r"""<?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp"
+              android:height="24dp"
+              android:viewportWidth="24"
+              android:viewportHeight="24">
+              <path
+                  android:fillColor="#FFF2F5FA"
+                  android:pathData="M20,11H7.83l5.59-5.59L12,4l-8,8 8,8 1.41-1.41L7.83,13H20v-2z"/>
+          </vector>
+          """
+
+          FILES["app/src/main/res/drawable/ic_delete.xml"] = r"""<?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp"
+              android:height="24dp"
+              android:viewportWidth="24"
+              android:viewportHeight="24">
+              <path
+                  android:fillColor="#FFFF5C5C"
+                  android:pathData="M6,19c0,1.1 0.9,2 2,2h8c1.1,0 2-0.9 2-2V7H6v12zM19,4h-3.5l-1-1h-5l-1,1H5v2h14V4z"/>
+          </vector>
+          """
+
+          FILES["app/src/main/res/drawable/dot_income.xml"] = r"""<?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="oval">
+              <solid android:color="@color/income"/>
+              <size android:width="10dp" android:height="10dp"/>
+          </shape>
+          """
+
+          FILES["app/src/main/res/drawable/dot_expense.xml"] = r"""<?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="oval">
+              <solid android:color="@color/expense"/>
+              <size android:width="10dp" android:height="10dp"/>
+          </shape>
+          """
+
+          FILES["app/src/main/res/drawable/bg_bar_track.xml"] = r"""<?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <solid android:color="#1C2530"/>
+              <corners android:radius="4dp"/>
+          </shape>
+          """
+
+          FILES["app/src/main/res/drawable/bg_bar_fill.xml"] = r"""<?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <solid android:color="@color/accent"/>
+              <corners android:radius="4dp"/>
+          </shape>
+          """
+
+          FILES["app/src/main/res/drawable/bg_day_selected.xml"] = r"""<?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="oval">
+              <solid android:color="@color/accent"/>
+              <size android:width="34dp" android:height="34dp"/>
+          </shape>
+          """
+
+          FILES["app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml"] = r"""<?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@color/ic_launcher_background"/>
+              <foreground android:drawable="@mipmap/ic_launcher_foreground"/>
+          </adaptive-icon>
+          """
+
+          FILES["app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml"] = r"""<?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@color/ic_launcher_background"/>
+              <foreground android:drawable="@mipmap/ic_launcher_foreground"/>
+          </adaptive-icon>
+          """
+
+          FILES["app/src/main/res/layout/activity_main.xml"] = r"""<?xml version="1.0" encoding="utf-8"?>
+          <androidx.coordinatorlayout.widget.CoordinatorLayout
+              xmlns:android="http://schemas.android.com/apk/res/android"
+              xmlns:app="http://schemas.android.com/apk/res-auto"
+              android:layout_width="match_parent"
+              android:layout_height="match_parent"
+              android:layoutDirection="rtl"
+              android:background="@color/background">
+
+              <ScrollView
+                  android:layout_width="match_parent"
+                  android:layout_height="match_parent"
+                  android:fillViewport="true"
+                  android:scrollbars="none">
+
+                  <LinearLayout
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:orientation="vertical"
+                      android:paddingStart="16dp"
+                      android:paddingEnd="16dp"
+                      android:paddingTop="16dp"
+                      android:paddingBottom="96dp">
+
+                      <LinearLayout
+                          android:layout_width="match_parent"
+                          android:layout_height="wrap_content"
+                          android:orientation="horizontal"
+                          android:gravity="center_vertical">
+
+                          <LinearLayout
+                              android:layout_width="0dp"
+                              android:layout_height="wrap_content"
+                              android:layout_weight="1"
+                              android:orientation="vertical">
+
+                              <TextView
+                                  android:layout_width="wrap_content"
+                                  android:layout_height="wrap_content"
+                                  android:text="@string/app_name"
+                                  android:textColor="@color/textPrimary"
+                                  android:textSize="26sp"
+                                  android:textStyle="bold"/>
+
+                              <TextView
+                                  android:layout_width="wrap_content"
+                                  android:layout_height="wrap_content"
+                                  android:layout_marginTop="2dp"
+                                  android:text="@string/app_subtitle"
+                                  android:textColor="@color/textSecondary"
+                                  android:textSize="13sp"/>
+                          </LinearLayout>
+
+                          <TextView
+                              android:id="@+id/btnSettings"
+                              android:layout_width="wrap_content"
+                              android:layout_height="wrap_content"
+                              android:padding="8dp"
+                              android:text="⚙"
+                              android:textColor="@color/accent"
+                              android:textSize="24sp"
+                              android:background="?attr/selectableItemBackgroundBorderless"/>
+                      </LinearLayout>
+
+                      <com.google.android.material.card.MaterialCardView
+                          android:layout_width="match_parent"
+                          android:layout_height="wrap_content"
+                          android:layout_marginTop="16dp"
+                          app:cardBackgroundColor="@color/card"
+                          app:cardCornerRadius="22dp"
+                          app:cardElevation="0dp"
+                          app:strokeColor="@color/stroke"
+                          app:strokeWidth="1dp">
+
+                          <LinearLayout
+                              android:layout_width="match_parent"
+                              android:layout_height="wrap_content"
+                              android:orientation="vertical"
+                              android:gravity="center"
+                              android:padding="20dp">
+
+                              <TextView
+                                  android:layout_width="wrap_content"
+                                  android:layout_height="wrap_content"
+                                  android:text="@string/balance"
+                                  android:textColor="@color/textSecondary"
+                                  android:textSize="13sp"/>
+
+                              <TextView
+                                  android:id="@+id/txtBalance"
+                                  android:layout_width="wrap_content"
+                                  android:layout_height="wrap_content"
+                                  android:layout_marginTop="6dp"
+                                  android:textColor="@color/accent"
+                                  android:textSize="30sp"
+                                  android:textStyle="bold"/>
+
+                              <TextView
+                                  android:id="@+id/txtMonthTitle"
+                                  android:layout_width="wrap_content"
+                                  android:layout_height="wrap_content"
+                                  android:layout_marginTop="6dp"
+                                  android:textColor="@color/textSecondary"
+                                  android:textSize="12sp"/>
+                          </LinearLayout>
+                      </com.google.android.material.card.MaterialCardView>
+
+                      <LinearLayout
+                          android:layout_width="match_parent"
+                          android:layout_height="wrap_content"
+                          android:layout_marginTop="12dp"
+                          android:orientation="horizontal">
+
+                          <com.google.android.material.card.MaterialCardView
+                              android:layout_width="0dp"
+                              android:layout_height="wrap_content"
+                              android:layout_weight="1"
+                              android:layout_marginEnd="6dp"
+                              app:cardBackgroundColor="@color/card"
+                              app:cardCornerRadius="18dp"
+                              app:cardElevation="0dp"
+                              app:strokeColor="@color/stroke"
+                              app:strokeWidth="1dp">
+
+                              <LinearLayout
+                                  android:layout_width="match_parent"
+                                  android:layout_height="wrap_content"
+                                  android:orientation="vertical"
+                                  android:padding="16dp">
+
+                                  <TextView
+                                      android:layout_width="wrap_content"
+                                      android:layout_height="wrap_content"
+                                      android:text="@string/month_income"
+                                      android:textColor="@color/textSecondary"
+                                      android:textSize="12sp"/>
+
+                                  <TextView
+                                      android:id="@+id/txtIncomeValue"
+                                      android:layout_width="wrap_content"
+                                      android:layout_height="wrap_content"
+                                      android:layout_marginTop="4dp"
+                                      android:textColor="@color/income"
+                                      android:textSize="16sp"
+                                      android:textStyle="bold"/>
+                              </LinearLayout>
+                          </com.google.android.material.card.MaterialCardView>
+
+                          <com.google.android.material.card.MaterialCardView
+                              android:layout_width="0dp"
+                              android:layout_height="wrap_content"
+                              android:layout_weight="1"
+                              android:layout_marginStart="6dp"
+                              app:cardBackgroundColor="@color/card"
+                              app:cardCornerRadius="18dp"
+                              app:cardElevation="0dp"
+                              app:strokeColor="@color/stroke"
+                              app:strokeWidth="1dp">
+
+                              <LinearLayout
+                                  android:layout_width="match_parent"
+                                  android:layout_height="wrap_content"
+                                  android:orientation="vertical"
+                                  android:padding="16dp">
+
+                                  <TextView
+                                      android:layout_width="wrap_content"
+                                      android:layout_height="wrap_content"
+                                      android:text="@string/month_expense"
+                                      android:textColor="@color/textSecondary"
+                                      android:textSize="12sp"/>
+
+                                  <TextView
+                                      android:id="@+id/txtExpenseValue"
+                                      android:layout_width="wrap_content"
+                                      android:layout_height="wrap_content"
+                                      android:layout_marginTop="4dp"
+                                      android:textColor="@color/expense"
+                                      android:textSize="16sp"
+                                      android:textStyle="bold"/>
+                              </LinearLayout>
+                          </com.google.android.material.card.MaterialCardView>
+                      </LinearLayout>
+
+                      <LinearLayout
+                          android:layout_width="match_parent"
+                          android:layout_height="wrap_content"
+                          android:layout_marginTop="14dp"
+                          android:orientation="horizontal">
+
+                          <com.google.android.material.button.MaterialButton
+                              android:id="@+id/btnTransactions"
+                              style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                              android:layout_width="0dp"
+                              android:layout_height="wrap_content"
+                              android:layout_weight="1"
+                              android:layout_marginEnd="4dp"
+                              android:text="@string/nav_transactions"
+                              android:textSize="12sp"/>
+
+                          <com.google.android.material.button.MaterialButton
+                              android:id="@+id/btnReports"
+                              style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                              android:layout_width="0dp"
+                              android:layout_height="wrap_content"
+                              android:layout_weight="1"
+                              android:layout_marginStart="4dp"
+                              android:layout_marginEnd="4dp"
+                              android:text="@string/nav_reports"
+                              android:textSize="12sp"/>
+
+                          <com.google.android.material.button.MaterialButton
+                              android:id="@+id/btnCategories"
+                              style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                              android:layout_width="0dp"
+                              android:layout_height="wrap_content"
+                              android:layout_weight="1"
+                              android:layout_marginStart="4dp"
+                              android:text="@string/nav_categories"
+                              android:textSize="12sp"/>
+                      </LinearLayout>
+
+                      <LinearLayout
+                          android:layout_width="match_parent"
+                          android:layout_height="wrap_content"
+                          android:layout_marginTop="20dp"
+                          android:orientation="horizontal"
+                          android:gravity="center_vertical">
+
+                          <TextView
+                              android:layout_width="0dp"
+                              android:layout_height="wrap_content"
+                              android:layout_weight="1"
+                              android:text="@string/recent"
+                              android:textColor="@color/textPrimary"
+                              android:textSize="16sp"
+                              android:textStyle="bold"/>
+
+                          <TextView
+                              android:id="@+id/btnSeeAll"
+                              android:layout_width="wrap_content"
+                              android:layout_height="wrap_content"
+                              android:padding="4dp"
+                              android:text="@string/see_all"
+                              android:textColor="@color/accent"
+                              android:textSize="14sp"
+                              android:background="?attr/selectableItemBackground"/>
+                      </LinearLayout>
+
+                      <TextView
+                          android:id="@+id/txtEmpty"
+                          android:layout_width="match_parent"
+                          android:layout_height="wrap_content"
+                          android:layout_marginTop="24dp"
+                          android:gravity="center"
+                          android:text="@string/empty_transactions"
+                          android:textColor="@color/textSecondary"
+                          android:textSize="14sp"/>
+
+                      <androidx.recyclerview.widget.RecyclerView
+                          android:id="@+id/listRecent"
+                          android:layout_width="match_parent"
+                          android:layout_height="wrap_content"
+                          android:layout_marginTop="8dp"
+                          android:nestedScrollingEnabled="false"/>
+                  </LinearLayout>
+              </ScrollView>
+
+              <com.google.android.material.floatingactionbutton.FloatingActionButton
+                  android:id="@+id/fab"
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:layout_gravity="bottom|end"
+                  android:layout_margin="20dp"
+                  android:contentDescription="@string/add_tx"
+                  android:src="@drawable/ic_add"
+                  app:backgroundTint="@color/accent"
+                  app:tint="@color/onAccent"/>
+          </androidx.coordinatorlayout.widget.CoordinatorLayout>
+          """
+
+          FILES["app/src/main/res/layout/activity_transactions.xml"] = r"""<?xml version="1.0" encoding="utf-8"?>
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              xmlns:app="http://schemas.android.com/apk/res-auto"
+              android:layout_width="match_parent"
+              android:layout_height="match_parent"
+              android:layoutDirection="rtl"
+              android:orientation="vertical"
+              android:background="@color/background">
+
+              <com.google.android.material.appbar.MaterialToolbar
+                  android:id="@+id/toolbar"
+                  android:layout_width="match_parent"
+                  android:layout_height="?attr/actionBarSize"
+                  app:navigationIcon="@drawable/ic_back"
+                  app:title="@string/transactions_title"
+                  app:titleTextColor="@color/textPrimary"/>
+
+              <com.google.android.material.textfield.TextInputLayout
+                  style="@style/Widget.MaterialComponents.TextInputLayout.OutlinedBox"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:layout_marginStart="16dp"
+                  android:layout_marginEnd="16dp"
+                  android:layout_marginTop="8dp"
+                  android:hint="@string/search_hint">
+
+                  <com.google.android.material.textfield.TextInputEditText
+                      android:id="@+id/inputSearch"
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:inputType="text"
+                      android:maxLines="1"/>
+              </com.google.android.material.textfield.TextInputLayout>
+
+              <com.google.android.material.chip.ChipGroup
+                  android:id="@+id/chipGroup"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:layout_marginStart="12dp"
+                  android:layout_marginEnd="12dp"
+                  app:singleSelection="true"
+                  app:selectionRequired="true">
+
+                  <com.google.android.material.chip.Chip
+                      android:id="@+id/chipAll"
+                      style="@style/Widget.MaterialComponents.Chip.Choice"
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:checked="true"
+                      android:text="@string/filter_all"/>
+
+                  <com.google.android.material.chip.Chip
+                      android:id="@+id/chipIncome"
+                      style="@style/Widget.MaterialComponents.Chip.Choice"
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:text="@string/filter_income"/>
+
+                  <com.google.android.material.chip.Chip
+                      android:id="@+id/chipExpense"
+                      style="@style/Widget.MaterialComponents.Chip.Choice"
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:text="@string/filter_expense"/>
+              </com.google.android.material.chip.ChipGroup>
+
+              <FrameLayout
+                  android:layout_width="match_parent"
+                  android:layout_height="0dp"
+                  android:layout_weight="1">
+
+                  <androidx.recyclerview.widget.RecyclerView
+                      android:id="@+id/list"
+                      android:layout_width="match_parent"
+                      android:layout_height="match_parent"/>
+
+                  <TextView
+                      android:id="@+id/txtEmpty"
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:layout_gravity="center"
+                      android:text="@string/empty_transactions"
+                      android:textColor="@color/textSecondary"
+                      android:textSize="14sp"/>
+              </FrameLayout>
+          </LinearLayout>
+          """
+
+          FILES["app/src/main/res/layout/activity_add_edit.xml"] = r"""<?xml version="1.0" encoding="utf-8"?>
+          <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+              xmlns:app="http://schemas.android.com/apk/res-auto"
+              android:layout_width="match_parent"
+              android:layout_height="match_parent"
+              android:layoutDirection="rtl"
+              android:background="@color/background"
+              android:fillViewport="true">
+
+              <LinearLayout
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:orientation="vertical"
+                  android:paddingBottom="24dp">
+
+                  <com.google.android.material.appbar.MaterialToolbar
+                      android:id="@+id/toolbar"
+                      android:layout_width="match_parent"
+                      android:layout_height="?attr/actionBarSize"
+                      app:navigationIcon="@drawable/ic_back"
+                      app:title="@string/add_title"
+                      app:titleTextColor="@color/textPrimary"/>
+
+                  <com.google.android.material.button.MaterialButtonToggleGroup
+                      android:id="@+id/typeGroup"
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:layout_marginStart="16dp"
+                      android:layout_marginEnd="16dp"
+                      app:singleSelection="true"
+                      app:selectionRequired="true">
+
+                      <com.google.android.material.button.MaterialButton
+                          android:id="@+id/btnTypeExpense"
+                          style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                          android:layout_width="0dp"
+                          android:layout_height="wrap_content"
+                          android:layout_weight="1"
+                          android:text="@string/type_expense"/>
+
+                      <com.google.android.material.button.MaterialButton
+                          android:id="@+id/btnTypeIncome"
+                          style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                          android:layout_width="0dp"
+                          android:layout_height="wrap_content"
+                          android:layout_weight="1"
+                          android:text="@string/type_income"/>
+                  </com.google.android.material.button.MaterialButtonToggleGroup>
+
+                  <com.google.android.material.textfield.TextInputLayout
+                      style="@style/Widget.MaterialComponents.TextInputLayout.OutlinedBox"
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:layout_marginStart="16dp"
+                      android:layout_marginEnd="16dp"
+                      android:layout_marginTop="16dp"
+                      android:hint="@string/amount_hint">
+
+                      <com.google.android.material.textfield.TextInputEditText
+                          android:id="@+id/inputAmount"
+                          android:layout_width="match_parent"
+                          android:layout_height="wrap_content"
+                          android:inputType="number"
+                          android:maxLines="1"/>
+                  </com.google.android.material.textfield.TextInputLayout>
+
+                  <com.google.android.material.textfield.TextInputLayout
+                      style="@style/Widget.MaterialComponents.TextInputLayout.OutlinedBox"
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:layout_marginStart="16dp"
+                      android:layout_marginEnd="16dp"
+                      android:layout_marginTop="12dp"
+                      android:hint="@string/title_hint">
+
+                      <com.google.android.material.textfield.TextInputEditText
+                          android:id="@+id/inputTitle"
+                          android:layout_width="match_parent"
+                          android:layout_height="wrap_content"
+                          android:inputType="text"
+                          android:maxLines="1"/>
+                  </com.google.android.material.textfield.TextInputLayout>
+
+                  <com.google.android.material.textfield.TextInputLayout
+                      style="@style/Widget.MaterialComponents.TextInputLayout.OutlinedBox.ExposedDropdownMenu"
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:layout_marginStart="16dp"
+                      android:layout_marginEnd="16dp"
+                      android:layout_marginTop="12dp"
+                      android:hint="@string/category_hint">
+
+                      <com.google.android.material.textfield.MaterialAutoCompleteTextView
+                          android:id="@+id/inputCategory"
+                          android:layout_width="match_parent"
+                          android:layout_height="wrap_content"
+                          android:inputType="none"/>
+                  </com.google.android.material.textfield.TextInputLayout>
+
+                  <com.google.android.material.button.MaterialButton
+                      android:id="@+id/btnDate"
+                      style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:layout_marginStart="16dp"
+                      android:layout_marginEnd="16dp"
+                      android:layout_marginTop="16dp"
+                      android:gravity="center"
+                      android:text="@string/date_hint"/>
+
+                  <com.google.android.material.textfield.TextInputLayout
+                      style="@style/Widget.MaterialComponents.TextInputLayout.OutlinedBox"
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:layout_marginStart="16dp"
+                      android:layout_marginEnd="16dp"
+                      android:layout_marginTop="12dp"
+                      android:hint="@string/note_hint">
+
+                      <com.google.android.material.textfield.TextInputEditText
+                          android:id="@+id/inputNote"
+                          android:layout_width="match_parent"
+                          android:layout_height="wrap_content"
+                          android:inputType="textMultiLine"
+                          android:minLines="2"
+                          android:gravity="top"/>
+                  </com.google.android.material.textfield.TextInputLayout>
+
+                  <com.google.android.material.button.MaterialButton
+                      android:id="@+id/btnSave"
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:layout_marginStart="16dp"
+                      android:layout_marginEnd="16dp"
+                      android:layout_marginTop="24dp"
+                      android:text="@string/save"/>
+
+                  <com.google.android.material.button.MaterialButton
+                      android:id="@+id/btnDelete"
+                      style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:layout_marginStart="16dp"
+                      android:layout_marginEnd="16dp"
+                      android:layout_marginTop="8dp"
+                      android:text="@string/delete"
+                      android:textColor="@color/expense"
+                      app:strokeColor="@color/expense"
+                      android:visibility="gone"/>
+              </LinearLayout>
+          </ScrollView>
+          """
+
+          FILES["app/src/main/res/layout/activity_reports.xml"] = r"""<?xml version="1.0" encoding="utf-8"?>
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              xmlns:app="http://schemas.android.com/apk/res-auto"
+              android:layout_width="match_parent"
+              android:layout_height="match_parent"
+              android:layoutDirection="rtl"
+              android:background="@color/background"
+              android:orientation="vertical">
+
+              <com.google.android.material.appbar.MaterialToolbar
+                  android:id="@+id/toolbar"
+                  android:layout_width="match_parent"
+                  android:layout_height="?attr/actionBarSize"
+                  app:navigationIcon="@drawable/ic_back"
+                  app:title="@string/reports_title"
+                  app:titleTextColor="@color/textPrimary"/>
+
+              <LinearLayout
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:orientation="horizontal"
+                  android:gravity="center_vertical"
+                  android:paddingStart="8dp"
+                  android:paddingEnd="8dp">
+
+                  <com.google.android.material.button.MaterialButton
+                      android:id="@+id/btnPrev"
+                      style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:minWidth="56dp"
+                      android:text="‹"
+                      android:textSize="20sp"/>
+
+                  <TextView
+                      android:id="@+id/txtMonth"
+                      android:layout_width="0dp"
+                      android:layout_height="wrap_content"
+                      android:layout_weight="1"
+                      android:gravity="center"
+                      android:textColor="@color/textPrimary"
+                      android:textSize="17sp"
+                      android:textStyle="bold"/>
+
+                  <com.google.android.material.button.MaterialButton
+                      android:id="@+id/btnNext"
+                      style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:minWidth="56dp"
+                      android:text="›"
+                      android:textSize="20sp"/>
+              </LinearLayout>
+
+              <LinearLayout
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:orientation="horizontal"
+                  android:paddingStart="20dp"
+                  android:paddingEnd="20dp"
+                  android:layout_marginTop="8dp">
+
+                  <LinearLayout
+                      android:layout_width="0dp"
+                      android:layout_height="wrap_content"
+                      android:layout_weight="1"
+                      android:orientation="vertical">
+
+                      <TextView
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:text="@string/legend_income"
+                          android:textColor="@color/textSecondary"
+                          android:textSize="12sp"/>
+
+                      <TextView
+                          android:id="@+id/txtIncomeValue"
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:layout_marginTop="2dp"
+                          android:textColor="@color/income"
+                          android:textSize="15sp"
+                          android:textStyle="bold"/>
+                  </LinearLayout>
+
+                  <LinearLayout
+                      android:layout_width="0dp"
+                      android:layout_height="wrap_content"
+                      android:layout_weight="1"
+                      android:orientation="vertical">
+
+                      <TextView
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:text="@string/legend_expense"
+                          android:textColor="@color/textSecondary"
+                          android:textSize="12sp"/>
+
+                      <TextView
+                          android:id="@+id/txtExpenseValue"
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:layout_marginTop="2dp"
+                          android:textColor="@color/expense"
+                          android:textSize="15sp"
+                          android:textStyle="bold"/>
+                  </LinearLayout>
+              </LinearLayout>
+
+              <TextView
+                  android:id="@+id/txtNet"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:gravity="center"
+                  android:layout_marginTop="6dp"
+                  android:textColor="@color/accent"
+                  android:textSize="13sp"/>
+
+              <com.hesabyar.app.BarChartView
+                  android:id="@+id/chart"
+                  android:layout_width="match_parent"
+                  android:layout_height="230dp"
+                  android:layout_marginTop="12dp"
+                  android:layout_marginStart="8dp"
+                  android:layout_marginEnd="8dp"/>
+
+              <LinearLayout
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:layout_gravity="center_horizontal"
+                  android:layout_marginTop="4dp"
+                  android:orientation="horizontal"
+                  android:gravity="center_vertical">
+
+                  <View
+                      android:layout_width="10dp"
+                      android:layout_height="10dp"
+                      android:background="@drawable/dot_income"/>
+
+                  <TextView
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:layout_marginStart="6dp"
+                      android:layout_marginEnd="14dp"
+                      android:text="@string/legend_income"
+                      android:textColor="@color/textSecondary"
+                      android:textSize="12sp"/>
+
+                  <View
+                      android:layout_width="10dp"
+                      android:layout_height="10dp"
+                      android:background="@drawable/dot_expense"/>
+
+                  <TextView
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:layout_marginStart="6dp"
+                      android:text="@string/legend_expense"
+                      android:textColor="@color/textSecondary"
+                      android:textSize="12sp"/>
+              </LinearLayout>
+
+              <TextView
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:layout_marginTop="18dp"
+                  android:paddingStart="16dp"
+                  android:paddingEnd="16dp"
+                  android:text="@string/by_category"
+                  android:textColor="@color/textPrimary"
+                  android:textSize="16sp"
+                  android:textStyle="bold"/>
+
+              <LinearLayout
+                  android:id="@+id/catContainer"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:orientation="vertical"
+                  android:paddingStart="16dp"
+                  android:paddingEnd="16dp"
+                  android:paddingBottom="16dp"/>
+
+              <TextView
+                  android:id="@+id/txtNoData"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:gravity="center"
+                  android:layout_marginTop="8dp"
+                  android:text="@string/no_data"
+                  android:textColor="@color/textSecondary"
+                  android:textSize="13sp"/>
+          </LinearLayout>
+          """
+
+          FILES["app/src/main/res/layout/activity_categories.xml"] = r"""<?xml version="1.0" encoding="utf-8"?>
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              xmlns:app="http://schemas.android.com/apk/res-auto"
+              android:layout_width="match_parent"
+              android:layout_height="match_parent"
+              android:layoutDirection="rtl"
+              android:background="@color/background"
+              android:orientation="vertical">
+
+              <com.google.android.material.appbar.MaterialToolbar
+                  android:id="@+id/toolbar"
+                  android:layout_width="match_parent"
+                  android:layout_height="?attr/actionBarSize"
+                  app:navigationIcon="@drawable/ic_back"
+                  app:title="@string/categories_title"
+                  app:titleTextColor="@color/textPrimary"/>
+
+              <com.google.android.material.button.MaterialButtonToggleGroup
+                  android:id="@+id/typeGroup"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:layout_marginStart="16dp"
+                  android:layout_marginEnd="16dp"
+                  app:singleSelection="true"
+                  app:selectionRequired="true">
+
+                  <com.google.android.material.button.MaterialButton
+                      android:id="@+id/btnCatExpense"
+                      style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                      android:layout_width="0dp"
+                      android:layout_height="wrap_content"
+                      android:layout_weight="1"
+                      android:text="@string/type_expense"/>
+
+                  <com.google.android.material.button.MaterialButton
+                      android:id="@+id/btnCatIncome"
+                      style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                      android:layout_width="0dp"
+                      android:layout_height="wrap_content"
+                      android:layout_weight="1"
+                      android:text="@string/type_income"/>
+              </com.google.android.material.button.MaterialButtonToggleGroup>
+
+              <com.google.android.material.textfield.TextInputLayout
+                  style="@style/Widget.MaterialComponents.TextInputLayout.OutlinedBox"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:layout_marginStart="16dp"
+                  android:layout_marginEnd="16dp"
+                  android:layout_marginTop="12dp"
+                  android:hint="@string/new_category_hint">
+
+                  <com.google.android.material.textfield.TextInputEditText
+                      android:id="@+id/inputNew"
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:inputType="text"
+                      android:maxLines="1"/>
+              </com.google.android.material.textfield.TextInputLayout>
+
+              <com.google.android.material.button.MaterialButton
+                  android:id="@+id/btnAdd"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:layout_marginStart="16dp"
+                  android:layout_marginEnd="16dp"
+                  android:layout_marginTop="8dp"
+                  android:text="@string/add"/>
+
+              <FrameLayout
+                  android:layout_width="match_parent"
+                  android:layout_height="0dp"
+                  android:layout_weight="1"
+                  android:layout_marginTop="8dp">
+
+                  <androidx.recyclerview.widget.RecyclerView
+                      android:id="@+id/list"
+                      android:layout_width="match_parent"
+                      android:layout_height="match_parent"/>
+
+                  <TextView
+                      android:id="@+id/txtEmpty"
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:layout_gravity="center"
+                      android:text="@string/no_data"
+                      android:textColor="@color/textSecondary"
+                      android:textSize="14sp"/>
+              </FrameLayout>
+          </LinearLayout>
+          """
+
+          FILES["app/src/main/res/layout/activity_settings.xml"] = r"""<?xml version="1.0" encoding="utf-8"?>
+          <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+              xmlns:app="http://schemas.android.com/apk/res-auto"
+              android:layout_width="match_parent"
+              android:layout_height="match_parent"
+              android:layoutDirection="rtl"
+              android:background="@color/background"
+              android:fillViewport="true">
+
+              <LinearLayout
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:orientation="vertical"
+                  android:paddingBottom="24dp">
+
+                  <com.google.android.material.appbar.MaterialToolbar
+                      android:id="@+id/toolbar"
+                      android:layout_width="match_parent"
+                      android:layout_height="?attr/actionBarSize"
+                      app:navigationIcon="@drawable/ic_back"
+                      app:title="@string/settings_title"
+                      app:titleTextColor="@color/textPrimary"/>
+
+                  <com.google.android.material.card.MaterialCardView
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:layout_marginStart="16dp"
+                      android:layout_marginEnd="16dp"
+                      android:layout_marginTop="8dp"
+                      app:cardBackgroundColor="@color/card"
+                      app:cardCornerRadius="18dp"
+                      app:cardElevation="0dp"
+                      app:strokeColor="@color/stroke"
+                      app:strokeWidth="1dp">
+
+                      <LinearLayout
+                          android:layout_width="match_parent"
+                          android:layout_height="wrap_content"
+                          android:orientation="vertical"
+                          android:padding="16dp">
+
+                          <TextView
+                              android:layout_width="wrap_content"
+                              android:layout_height="wrap_content"
+                              android:text="@string/currency_unit"
+                              android:textColor="@color/textPrimary"
+                              android:textSize="15sp"
+                              android:textStyle="bold"/>
+
+                          <com.google.android.material.button.MaterialButtonToggleGroup
+                              android:id="@+id/unitGroup"
+                              android:layout_width="match_parent"
+                              android:layout_height="wrap_content"
+                              android:layout_marginTop="10dp"
+                              app:singleSelection="true"
+                              app:selectionRequired="true">
+
+                              <com.google.android.material.button.MaterialButton
+                                  android:id="@+id/btnToman"
+                                  style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                                  android:layout_width="0dp"
+                                  android:layout_height="wrap_content"
+                                  android:layout_weight="1"
+                                  android:text="@string/toman"/>
+
+                              <com.google.android.material.button.MaterialButton
+                                  android:id="@+id/btnRial"
+                                  style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                                  android:layout_width="0dp"
+                                  android:layout_height="wrap_content"
+                                  android:layout_weight="1"
+                                  android:text="@string/rial"/>
+                          </com.google.android.material.button.MaterialButtonToggleGroup>
+                      </LinearLayout>
+                  </com.google.android.material.card.MaterialCardView>
+
+                  <com.google.android.material.card.MaterialCardView
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:layout_marginStart="16dp"
+                      android:layout_marginEnd="16dp"
+                      android:layout_marginTop="12dp"
+                      app:cardBackgroundColor="@color/card"
+                      app:cardCornerRadius="18dp"
+                      app:cardElevation="0dp"
+                      app:strokeColor="@color/stroke"
+                      app:strokeWidth="1dp">
+
+                      <LinearLayout
+                          android:layout_width="match_parent"
+                          android:layout_height="wrap_content"
+                          android:orientation="vertical"
+                          android:padding="16dp">
+
+                          <TextView
+                              android:layout_width="wrap_content"
+                              android:layout_height="wrap_content"
+                              android:text="@string/data_section"
+                              android:textColor="@color/textPrimary"
+                              android:textSize="15sp"
+                              android:textStyle="bold"/>
+
+                          <com.google.android.material.button.MaterialButton
+                              android:id="@+id/btnClear"
+                              style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                              android:layout_width="match_parent"
+                              android:layout_height="wrap_content"
+                              android:layout_marginTop="8dp"
+                              android:text="@string/clear_all"
+                              android:textColor="@color/expense"
+                              app:strokeColor="@color/expense"/>
+                      </LinearLayout>
+                  </com.google.android.material.card.MaterialCardView>
+
+                  <com.google.android.material.card.MaterialCardView
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:layout_marginStart="16dp"
+                      android:layout_marginEnd="16dp"
+                      android:layout_marginTop="12dp"
+                      app:cardBackgroundColor="@color/card"
+                      app:cardCornerRadius="18dp"
+                      app:cardElevation="0dp"
+                      app:strokeColor="@color/stroke"
+                      app:strokeWidth="1dp">
+
+                      <LinearLayout
+                          android:layout_width="match_parent"
+                          android:layout_height="wrap_content"
+                          android:orientation="vertical"
+                          android:padding="16dp">
+
+                          <TextView
+                              android:layout_width="wrap_content"
+                              android:layout_height="wrap_content"
+                              android:text="@string/about"
+                              android:textColor="@color/textPrimary"
+                              android:textSize="15sp"
+                              android:textStyle="bold"/>
+
+                          <TextView
+                              android:layout_width="wrap_content"
+                              android:layout_height="wrap_content"
+                              android:layout_marginTop="6dp"
+                              android:text="@string/about_text"
+                              android:textColor="@color/textSecondary"
+                              android:textSize="13sp"
+                              android:lineSpacingExtra="6dp"/>
+                      </LinearLayout>
+                  </com.google.android.material.card.MaterialCardView>
+              </LinearLayout>
+          </ScrollView>
+          """
+
+          FILES["app/src/main/res/layout/item_transaction.xml"] = r"""<?xml version="1.0" encoding="utf-8"?>
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="match_parent"
+              android:layout_height="wrap_content"
+              android:layoutDirection="rtl"
+              android:orientation="horizontal"
+              android:gravity="center_vertical"
+              android:paddingStart="16dp"
+              android:paddingEnd="16dp"
+              android:paddingTop="10dp"
+              android:paddingBottom="10dp"
+              android:background="?attr/selectableItemBackground">
+
+              <View
+                  android:id="@+id/dot"
+                  android:layout_width="10dp"
+                  android:layout_height="10dp"
+                  android:background="@drawable/dot_expense"/>
+
+              <LinearLayout
+                  android:layout_width="0dp"
+                  android:layout_height="wrap_content"
+                  android:layout_weight="1"
+                  android:layout_marginStart="12dp"
+                  android:layout_marginEnd="8dp"
+                  android:orientation="vertical">
+
+                  <TextView
+                      android:id="@+id/txtTitle"
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:maxLines="1"
+                      android:ellipsize="end"
+                      android:textColor="@color/textPrimary"
+                      android:textSize="15sp"
+                      android:textStyle="bold"/>
+
+                  <TextView
+                      android:id="@+id/txtSub"
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:layout_marginTop="2dp"
+                      android:maxLines="1"
+                      android:ellipsize="end"
+                      android:textColor="@color/textSecondary"
+                      android:textSize="12sp"/>
+              </LinearLayout>
+
+              <TextView
+                  android:id="@+id/txtAmount"
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:textSize="14sp"
+                  android:textStyle="bold"/>
+          </LinearLayout>
+          """
+
+          FILES["app/src/main/res/layout/item_category.xml"] = r"""<?xml version="1.0" encoding="utf-8"?>
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="match_parent"
+              android:layout_height="wrap_content"
+              android:layoutDirection="rtl"
+              android:orientation="horizontal"
+              android:gravity="center_vertical"
+              android:paddingStart="16dp"
+              android:paddingEnd="8dp"
+              android:paddingTop="8dp"
+              android:paddingBottom="8dp"
+              android:background="?attr/selectableItemBackground">
+
+              <LinearLayout
+                  android:layout_width="0dp"
+                  android:layout_height="wrap_content"
+                  android:layout_weight="1"
+                  android:orientation="vertical">
+
+                  <TextView
+                      android:id="@+id/txtName"
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:textColor="@color/textPrimary"
+                      android:textSize="15sp"/>
+
+                  <TextView
+                      android:id="@+id/txtType"
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:layout_marginTop="2dp"
+                      android:textColor="@color/textSecondary"
+                      android:textSize="11sp"/>
+              </LinearLayout>
+
+              <ImageView
+                  android:id="@+id/btnDelete"
+                  android:layout_width="40dp"
+                  android:layout_height="40dp"
+                  android:padding="10dp"
+                  android:src="@drawable/ic_delete"
+                  android:contentDescription="@string/delete_desc"
+                  android:background="?attr/selectableItemBackgroundBorderless"/>
+          </LinearLayout>
+          """
+
+          FILES["app/src/main/res/layout/item_report_category.xml"] = r"""<?xml version="1.0" encoding="utf-8"?>
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="match_parent"
+              android:layout_height="wrap_content"
+              android:layoutDirection="rtl"
+              android:orientation="vertical"
+              android:layout_marginTop="10dp">
+
+              <LinearLayout
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:orientation="horizontal"
+                  android:gravity="center_vertical">
+
+                  <TextView
+                      android:id="@+id/txtName"
+                      android:layout_width="0dp"
+                      android:layout_height="wrap_content"
+                      android:layout_weight="1"
+                      android:textColor="@color/textPrimary"
+                      android:textSize="14sp"/>
+
+                  <TextView
+                      android:id="@+id/txtAmount"
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:textColor="@color/textSecondary"
+                      android:textSize="13sp"
+                      android:textStyle="bold"/>
+              </LinearLayout>
+
+              <LinearLayout
+                  android:layout_width="match_parent"
+                  android:layout_height="8dp"
+                  android:layout_marginTop="6dp"
+                  android:orientation="horizontal"
+                  android:background="@drawable/bg_bar_track">
+
+                  <View
+                      android:id="@+id/bar"
+                      android:layout_width="0dp"
+                      android:layout_height="match_parent"
+                      android:layout_weight="0.1"
+                      android:background="@drawable/bg_bar_fill"/>
+              </LinearLayout>
+
+              <TextView
+                  android:id="@+id/txtPct"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:layout_marginTop="3dp"
+                  android:gravity="end"
+                  android:textColor="@color/textSecondary"
+                  android:textSize="11sp"/>
+          </LinearLayout>
+          """
+
+          FILES["app/src/main/java/com/hesabyar/app/Transaction.java"] = r"""package com.hesabyar.app;
+
+          public class Transaction {
+              public long id;
+              public String title;
+              public long amount;
+              public int type;
+              public String category;
+              public long date;
+              public String note;
+          }
+          """
+
+          FILES["app/src/main/java/com/hesabyar/app/Category.java"] = r"""package com.hesabyar.app;
+
+          public class Category {
+              public long id;
+              public String name;
+              public int type;
+          }
+          """
+
+          FILES["app/src/main/java/com/hesabyar/app/Prefs.java"] = r"""package com.hesabyar.app;
+
+          import android.content.Context;
+          import android.content.SharedPreferences;
+
+          public final class Prefs {
+
+              private static final String FILE = "hesabyar_prefs";
+              public static final String KEY_UNIT = "unit";
+
+              private Prefs() { }
+
+              private static SharedPreferences prefs(Context context) {
+                  return context.getSharedPreferences(FILE, Context.MODE_PRIVATE);
+              }
+
+              public static String unit(Context context) {
+                  String u = prefs(context).getString(KEY_UNIT, "تومان");
+                  return u == null || u.length() == 0 ? "تومان" : u;
+              }
+
+              public static void setUnit(Context context, String unit) {
+                  prefs(context).edit().putString(KEY_UNIT, unit).apply();
+              }
+          }
+          """
+
+          FILES["app/src/main/java/com/hesabyar/app/Fmt.java"] = r"""package com.hesabyar.app;
+
+          import android.content.Context;
+
+          import java.util.Calendar;
+          import java.util.Locale;
+
+          public final class Fmt {
+
+              private static final String[] FA_DIGITS = {"۰", "۱", "۲", "۳", "۴", "۵", "۶", "۷", "۸", "۹"};
+              public static final String[] JMONTHS = {"فروردین", "اردیبهشت", "خرداد", "تیر", "مرداد", "شهریور", "مهر", "آبان", "آذر", "دی", "بهمن", "اسفند"};
+
+              private static final int[] CUM = {0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334};
+              private static final int[] MLEN = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+
+              private Fmt() { }
+
+              public static String fa(String s) {
+                  StringBuilder b = new StringBuilder();
+                  for (int i = 0; i < s.length(); i++) {
+                      char ch = s.charAt(i);
+                      if (ch >= '0' && ch <= '9') {
+                          b.append(FA_DIGITS[ch - '0']);
+                      } else {
+                          b.append(ch);
+                      }
+                  }
+                  return b.toString();
+              }
+
+              public static String money(long amount) {
+                  boolean negative = amount < 0;
+                  String s = String.format(Locale.US, "%,d", Math.abs(amount));
+                  s = s.replace(",", "٬");
+                  return (negative ? "−" : "") + fa(s);
+              }
+
+              public static String moneyUnit(Context context, long amount) {
+                  return money(amount) + " " + Prefs.unit(context);
+              }
+
+              private static int div(int a, int b) {
+                  return a / b;
+              }
+
+              private static int mod(int a, int b) {
+                  return a % b;
+              }
+
+              public static boolean isLeapGregorian(int y) {
+                  return (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+              }
+
+              private static int gregorianRD(int y, int m, int d) {
+                  int before = 365 * (y - 1) + div(y - 1, 4) - div(y - 1, 100) + div(y - 1, 400);
+                  int doy = CUM[m - 1] + d;
+                  if (m > 2 && isLeapGregorian(y)) {
+                      doy += 1;
+                  }
+                  return before + doy;
+              }
+
+              private static int[] rd2g(int rd) {
+                  int y = div(rd * 400, 146097) + 1;
+                  while (gregorianRD(y, 1, 1) > rd) {
+                      y -= 1;
+                  }
+                  while (gregorianRD(y + 1, 1, 1) <= rd) {
+                      y += 1;
+                  }
+                  int doy = rd - gregorianRD(y, 1, 1);
+                  int[] len = new int[12];
+                  for (int i = 0; i < 12; i++) {
+                      len[i] = MLEN[i];
+                  }
+                  if (isLeapGregorian(y)) {
+                      len[1] = 29;
+                  }
+                  int m = 1;
+                  for (int i = 0; i < 12; i++) {
+                      if (doy < len[i]) {
+                          m = i + 1;
+                          break;
+                      }
+                      doy -= len[i];
+                  }
+                  int d = doy + 1;
+                  return new int[]{y, m, d};
+              }
+
+              // Jalali (Solar Hijri) leap structure — Borkowski/jalaali breaks table
+              private static final int[] BREAKS = {-61, 9, 38, 199, 426, 686, 756, 818, 1111, 1181, 1210, 1637, 2060, 2097, 2192, 2262, 2324, 2394, 2456, 3178};
+
+              private static int[] jalCal(int jy) {
+                  int bl = BREAKS.length;
+                  int gy = jy + 621;
+                  int leapJ = -14;
+                  int jp = BREAKS[0];
+                  int jm, jump = 0, leap, n, i;
+                  for (i = 1; i < bl; i += 1) {
+                      jm = BREAKS[i];
+                      jump = jm - jp;
+                      if (jy < jm) break;
+                      leapJ += div(jump, 33) * 8 + div(mod(jump, 33), 4);
+                      jp = jm;
+                  }
+                  n = jy - jp;
+                  leapJ += div(n, 33) * 8 + div(mod(n, 33) + 3, 4);
+                  if (mod(jump, 33) == 4 && jump - n == 4) leapJ += 1;
+                  int leapG = div(gy, 4) - div((div(gy, 100) + 1) * 3, 4) - 150;
+                  int march = 20 + leapJ - leapG;
+                  if (jump - n < 6) n = n - jump + div(jump + 4, 33) * 33;
+                  leap = mod(mod(n + 1, 33) - 1, 4);
+                  if (leap == -1) leap = 4;
+                  return new int[]{march, leap};
+              }
+
+              public static boolean isLeapJalali(int jy) {
+                  return jalCal(jy)[1] == 0;
+              }
+
+              public static int daysInJalaliMonth(int jy, int jm) {
+                  if (jm <= 6) return 31;
+                  if (jm <= 11) return 30;
+                  return isLeapJalali(jy) ? 30 : 29;
+              }
+
+              private static int j2rd(int jy, int jm, int jd) {
+                  int[] r = jalCal(jy);
+                  int anchor = gregorianRD(jy + 621, 3, r[0]);
+                  int doy = (jm - 1) * 31 - div(jm, 7) * (jm - 7) + (jd - 1);
+                  return anchor + doy;
+              }
+
+              public static int[] toJalali(int gy, int gm, int gd) {
+                  int rd = gregorianRD(gy, gm, gd);
+                  int jy = gy - 621;
+                  int[] r = jalCal(jy);
+                  int anchor = gregorianRD(gy, 3, r[0]);
+                  int k = rd - anchor;
+                  if (k < 0) {
+                      jy -= 1;
+                      r = jalCal(jy);
+                      anchor = gregorianRD(gy - 1, 3, r[0]);
+                      k = rd - anchor;
+                  }
+                  int jm, jd;
+                  if (k < 186) {
+                      jm = 1 + div(k, 31);
+                      jd = mod(k, 31) + 1;
+                  } else {
+                      int k2 = k - 186;
+                      jm = 7 + div(k2, 30);
+                      jd = mod(k2, 30) + 1;
+                  }
+                  return new int[]{jy, jm, jd};
+              }
+
+              public static int[] toGregorian(int jy, int jm, int jd) {
+                  return rd2g(j2rd(jy, jm, jd));
+              }
+
+              public static int[] jalaliOf(long millis) {
+                  Calendar c = Calendar.getInstance();
+                  c.setTimeInMillis(millis);
+                  return toJalali(c.get(Calendar.YEAR), c.get(Calendar.MONTH) + 1, c.get(Calendar.DAY_OF_MONTH));
+              }
+
+              public static String dateFa(long millis) {
+                  int[] j = jalaliOf(millis);
+                  return fa(String.format(Locale.US, "%04d/%02d/%02d", j[0], j[1], j[2]));
+              }
+
+              public static String monthNameFa(long millis) {
+                  int[] j = jalaliOf(millis);
+                  return JMONTHS[j[1] - 1] + " " + fa(String.valueOf(j[0]));
+              }
+
+              public static long startOfJalaliMonth(int jy, int jm) {
+                  int[] g = toGregorian(jy, jm, 1);
+                  Calendar c = Calendar.getInstance();
+                  c.clear();
+                  c.set(g[0], g[1] - 1, g[2], 0, 0, 0);
+                  c.set(Calendar.MILLISECOND, 0);
+                  return c.getTimeInMillis();
+              }
+
+              public static long endOfJalaliMonth(int jy, int jm) {
+                  int ny = jm == 12 ? jy + 1 : jy;
+                  int nm = jm == 12 ? 1 : jm + 1;
+                  return startOfJalaliMonth(ny, nm) - 1;
+              }
+          }
+          """
+
+          FILES["app/src/main/java/com/hesabyar/app/Db.java"] = r"""package com.hesabyar.app;
+
+          import android.content.ContentValues;
+          import android.content.Context;
+          import android.database.Cursor;
+          import android.database.sqlite.SQLiteDatabase;
+          import android.database.sqlite.SQLiteOpenHelper;
+
+          import java.util.ArrayList;
+          import java.util.List;
+
+          public class Db extends SQLiteOpenHelper {
+
+              public static final int TYPE_EXPENSE = 0;
+              public static final int TYPE_INCOME = 1;
+
+              public static class Sum {
+                  public final String name;
+                  public final long total;
+
+                  public Sum(String name, long total) {
+                      this.name = name;
+                      this.total = total;
+                  }
+              }
+
+              private static Db instance;
+
+              public static synchronized Db get(Context context) {
+                  if (instance == null) {
+                      instance = new Db(context.getApplicationContext());
+                  }
+                  return instance;
+              }
+
+              private Db(Context context) {
+                  super(context, "hesabyar.db", null, 1);
+              }
+
+              @Override
+              public void onCreate(SQLiteDatabase db) {
+                  db.execSQL("CREATE TABLE transactions(id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, amount INTEGER NOT NULL, type INTEGER NOT NULL, category TEXT NOT NULL DEFAULT '', date INTEGER NOT NULL, note TEXT NOT NULL DEFAULT '')");
+                  db.execSQL("CREATE INDEX idx_tx_date ON transactions(date)");
+                  db.execSQL("CREATE TABLE categories(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, type INTEGER NOT NULL)");
+                  seed(db);
+              }
+
+              @Override
+              public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
+              }
+
+              private void seed(SQLiteDatabase db) {
+                  String[][] cats = {
+                      {"حقوق", "1"}, {"فروش", "1"}, {"سود سرمایه‌گذاری", "1"}, {"هدیه", "1"}, {"سایر درآمد", "1"},
+                      {"خوراک", "0"}, {"حمل‌ونقل", "0"}, {"قبض و صورت‌حساب", "0"}, {"خرید", "0"}, {"سرگرمی", "0"},
+                      {"سلامت", "0"}, {"آموزش", "0"}, {"سایر هزینه", "0"}
+                  };
+                  for (String[] c : cats) {
+                      ContentValues v = new ContentValues();
+                      v.put("name", c[0]);
+                      v.put("type", Integer.parseInt(c[1]));
+                      db.insert("categories", null, v);
+                  }
+              }
+
+              public long addTransaction(String title, long amount, int type, String category, long date, String note) {
+                  ContentValues v = new ContentValues();
+                  v.put("title", title);
+                  v.put("amount", amount);
+                  v.put("type", type);
+                  v.put("category", category == null ? "" : category);
+                  v.put("date", date);
+                  v.put("note", note == null ? "" : note);
+                  return getWritableDatabase().insert("transactions", null, v);
+              }
+
+              public void updateTransaction(long id, String title, long amount, int type, String category, long date, String note) {
+                  ContentValues v = new ContentValues();
+                  v.put("title", title);
+                  v.put("amount", amount);
+                  v.put("type", type);
+                  v.put("category", category == null ? "" : category);
+                  v.put("date", date);
+                  v.put("note", note == null ? "" : note);
+                  getWritableDatabase().update("transactions", v, "id=?", new String[]{String.valueOf(id)});
+              }
+
+              public void deleteTransaction(long id) {
+                  getWritableDatabase().delete("transactions", "id=?", new String[]{String.valueOf(id)});
+              }
+
+              public void deleteAllTransactions() {
+                  getWritableDatabase().delete("transactions", null, null);
+              }
+
+              public Transaction getTransaction(long id) {
+                  Cursor c = getReadableDatabase().query("transactions", null, "id=?", new String[]{String.valueOf(id)}, null, null, null);
+                  Transaction t = null;
+                  if (c.moveToFirst()) {
+                      t = read(c);
+                  }
+                  c.close();
+                  return t;
+              }
+
+              private Transaction read(Cursor c) {
+                  Transaction t = new Transaction();
+                  t.id = c.getLong(c.getColumnIndexOrThrow("id"));
+                  t.title = c.getString(c.getColumnIndexOrThrow("title"));
+                  t.amount = c.getLong(c.getColumnIndexOrThrow("amount"));
+                  t.type = c.getInt(c.getColumnIndexOrThrow("type"));
+                  t.category = c.getString(c.getColumnIndexOrThrow("category"));
+                  t.date = c.getLong(c.getColumnIndexOrThrow("date"));
+                  t.note = c.getString(c.getColumnIndexOrThrow("note"));
+                  return t;
+              }
+
+              public List<Transaction> query(Integer type, String search, Long from, Long to, Integer limit) {
+                  StringBuilder where = new StringBuilder();
+                  List<String> args = new ArrayList<String>();
+                  if (type != null) {
+                      where.append("type=?");
+                      args.add(String.valueOf(type));
+                  }
+                  if (search != null && search.trim().length() > 0) {
+                      if (where.length() > 0) {
+                          where.append(" AND ");
+                      }
+                      where.append("(title LIKE ? OR category LIKE ? OR note LIKE ?)");
+                      String like = "%" + search.trim() + "%";
+                      args.add(like);
+                      args.add(like);
+                      args.add(like);
+                  }
+                  if (from != null) {
+                      if (where.length() > 0) {
+                          where.append(" AND ");
+                      }
+                      where.append("date>=?");
+                      args.add(String.valueOf(from));
+                  }
+                  if (to != null) {
+                      if (where.length() > 0) {
+                          where.append(" AND ");
+                      }
+                      where.append("date<=?");
+                      args.add(String.valueOf(to));
+                  }
+                  String sql = "SELECT * FROM transactions"
+                          + (where.length() > 0 ? " WHERE " + where : "")
+                          + " ORDER BY date DESC, id DESC"
+                          + (limit != null ? " LIMIT " + limit : "");
+                  Cursor c = getReadableDatabase().rawQuery(sql, args.toArray(new String[0]));
+                  List<Transaction> out = new ArrayList<Transaction>();
+                  while (c.moveToNext()) {
+                      out.add(read(c));
+                  }
+                  c.close();
+                  return out;
+              }
+
+              public long sum(int type, long from, long to) {
+                  Cursor c = getReadableDatabase().rawQuery(
+                      "SELECT COALESCE(SUM(amount), 0) FROM transactions WHERE type=? AND date>=? AND date<=?",
+                      new String[]{String.valueOf(type), String.valueOf(from), String.valueOf(to)});
+                  long s = 0;
+                  if (c.moveToFirst()) {
+                      s = c.getLong(0);
+                  }
+                  c.close();
+                  return s;
+              }
+
+              public List<Sum> sumByCategory(int type, long from, long to, int limit) {
+                  Cursor c = getReadableDatabase().rawQuery(
+                      "SELECT category, COALESCE(SUM(amount), 0) AS total FROM transactions WHERE type=? AND date>=? AND date<=? GROUP BY category ORDER BY total DESC LIMIT " + limit,
+                      new String[]{String.valueOf(type), String.valueOf(from), String.valueOf(to)});
+                  List<Sum> out = new ArrayList<Sum>();
+                  while (c.moveToNext()) {
+                      out.add(new Sum(c.getString(0), c.getLong(1)));
+                  }
+                  c.close();
+                  return out;
+              }
+
+              public List<Category> categories(Integer type) {
+                  String sql = "SELECT * FROM categories" + (type != null ? " WHERE type=" + type.intValue() : "") + " ORDER BY name COLLATE NOCASE";
+                  Cursor c = getReadableDatabase().rawQuery(sql, null);
+                  List<Category> out = new ArrayList<Category>();
+                  while (c.moveToNext()) {
+                      Category cat = new Category();
+                      cat.id = c.getLong(0);
+                      cat.name = c.getString(1);
+                      cat.type = c.getInt(2);
+                      out.add(cat);
+                  }
+                  c.close();
+                  return out;
+              }
+
+              public long addCategory(String name, int type) {
+                  ContentValues v = new ContentValues();
+                  v.put("name", name);
+                  v.put("type", type);
+                  return getWritableDatabase().insert("categories", null, v);
+              }
+
+              public void deleteCategory(long id) {
+                  getWritableDatabase().delete("categories", "id=?", new String[]{String.valueOf(id)});
+              }
+          }
+          """
+
+          FILES["app/src/main/java/com/hesabyar/app/BarChartView.java"] = r"""package com.hesabyar.app;
+
+          import android.content.Context;
+          import android.graphics.Canvas;
+          import android.graphics.Paint;
+          import android.graphics.RectF;
+          import android.util.AttributeSet;
+          import android.view.View;
+
+          import androidx.annotation.Nullable;
+          import androidx.core.content.ContextCompat;
+
+          public class BarChartView extends View {
+
+              private final Paint pIncome = new Paint(Paint.ANTI_ALIAS_FLAG);
+              private final Paint pExpense = new Paint(Paint.ANTI_ALIAS_FLAG);
+              private final Paint pLabel = new Paint(Paint.ANTI_ALIAS_FLAG);
+              private final Paint pValue = new Paint(Paint.ANTI_ALIAS_FLAG);
+              private final Paint pGrid = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+              private long[] income = new long[0];
+              private long[] expense = new long[0];
+              private String[] labels = new String[0];
+              private long max = 1;
+
+              public BarChartView(Context context) {
+                  this(context, null);
+              }
+
+              public BarChartView(Context context, @Nullable AttributeSet attrs) {
+                  super(context, attrs);
+                  pIncome.setColor(ContextCompat.getColor(context, R.color.income));
+                  pExpense.setColor(ContextCompat.getColor(context, R.color.expense));
+                  pLabel.setColor(0xFF8A93A5);
+                  pLabel.setTextSize(dp(11));
+                  pLabel.setTextAlign(Paint.Align.CENTER);
+                  pValue.setColor(0xFFF2F5FA);
+                  pValue.setTextSize(dp(10));
+                  pValue.setTextAlign(Paint.Align.CENTER);
+                  pGrid.setColor(0x268A93A5);
+                  pGrid.setStrokeWidth(dp(1));
+              }
+
+              private float dp(float v) {
+                  return v * getResources().getDisplayMetrics().density;
+              }
+
+              public void setData(long[] income, long[] expense, String[] labels) {
+                  this.income = income == null ? new long[0] : income;
+                  this.expense = expense == null ? new long[0] : expense;
+                  this.labels = labels == null ? new String[0] : labels;
+                  max = 1;
+                  for (int i = 0; i < this.income.length; i++) {
+                      if (this.income[i] > max) {
+                          max = this.income[i];
+                      }
+                  }
+                  for (int i = 0; i < this.expense.length; i++) {
+                      if (this.expense[i] > max) {
+                          max = this.expense[i];
+                      }
+                  }
+                  invalidate();
+              }
+
+              @Override
+              protected void onDraw(Canvas canvas) {
+                  super.onDraw(canvas);
+                  int n = income.length;
+                  float w = getWidth();
+                  float h = getHeight();
+                  float labelH = dp(20);
+                  float top = dp(18);
+                  float bottom = h - labelH;
+                  canvas.drawLine(0, bottom, w, bottom, pGrid);
+                  if (n == 0) {
+                      return;
+                  }
+                  float group = w / n;
+                  float barW = Math.min(dp(14), group / 3.2f);
+                  for (int i = 0; i < n; i++) {
+                      float cx = group * i + group / 2f;
+                      float hi = (bottom - top) * ((float) income[i] / (float) max);
+                      float he = (bottom - top) * ((float) expense[i] / (float) max);
+                      if (hi > dp(1)) {
+                          RectF r1 = new RectF(cx - barW - dp(2), bottom - hi, cx - dp(2), bottom);
+                          canvas.drawRoundRect(r1, dp(4), dp(4), pIncome);
+                      }
+                      if (he > dp(1)) {
+                          RectF r2 = new RectF(cx + dp(2), bottom - he, cx + barW + dp(2), bottom);
+                          canvas.drawRoundRect(r2, dp(4), dp(4), pExpense);
+                      }
+                      if (i < labels.length && labels[i] != null) {
+                          canvas.drawText(labels[i], cx, h - dp(5), pLabel);
+                      }
+                  }
+                  canvas.drawText(Fmt.money(max), w / 2f, dp(12), pValue);
+              }
+          }
+          """
+
+          FILES["app/src/main/java/com/hesabyar/app/TransactionAdapter.java"] = r"""package com.hesabyar.app;
+
+          import android.content.Context;
+          import android.view.LayoutInflater;
+          import android.view.View;
+          import android.view.ViewGroup;
+          import android.widget.TextView;
+
+          import androidx.annotation.NonNull;
+          import androidx.core.content.ContextCompat;
+          import androidx.recyclerview.widget.RecyclerView;
+
+          import java.util.ArrayList;
+          import java.util.List;
+
+          public class TransactionAdapter extends RecyclerView.Adapter<TransactionAdapter.VH> {
+
+              public interface Listener {
+                  void onOpen(Transaction t);
+              }
+
+              private final Context context;
+              private final Listener listener;
+              private final List<Transaction> items = new ArrayList<>();
+
+              public TransactionAdapter(Context context, Listener listener) {
+                  this.context = context;
+                  this.listener = listener;
+              }
+
+              public void submit(List<Transaction> list) {
+                  items.clear();
+                  items.addAll(list);
+                  notifyDataSetChanged();
+              }
+
+              @NonNull
+              @Override
+              public VH onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
+                  View v = LayoutInflater.from(parent.getContext()).inflate(R.layout.item_transaction, parent, false);
+                  return new VH(v);
+              }
+
+              @Override
+              public void onBindViewHolder(@NonNull VH h, int position) {
+                  final Transaction t = items.get(position);
+                  boolean inc = t.type == Db.TYPE_INCOME;
+                  h.title.setText(t.title);
+                  String sub = t.category == null || t.category.length() == 0 ? Fmt.dateFa(t.date) : t.category + " • " + Fmt.dateFa(t.date);
+                  h.sub.setText(sub);
+                  String sign = inc ? "+ " : "− ";
+                  h.amount.setText(sign + Fmt.moneyUnit(context, t.amount));
+                  h.amount.setTextColor(ContextCompat.getColor(context, inc ? R.color.income : R.color.expense));
+                  h.dot.setBackgroundResource(inc ? R.drawable.dot_income : R.drawable.dot_expense);
+                  h.itemView.setOnClickListener(new View.OnClickListener() {
+                      @Override
+                      public void onClick(View v) {
+                          listener.onOpen(t);
+                      }
+                  });
+              }
+
+              @Override
+              public int getItemCount() {
+                  return items.size();
+              }
+
+              static class VH extends RecyclerView.ViewHolder {
+                  final View dot;
+                  final TextView title;
+                  final TextView sub;
+                  final TextView amount;
+
+                  VH(View v) {
+                      super(v);
+                      dot = v.findViewById(R.id.dot);
+                      title = v.findViewById(R.id.txtTitle);
+                      sub = v.findViewById(R.id.txtSub);
+                      amount = v.findViewById(R.id.txtAmount);
+                  }
+              }
+          }
+          """
+
+          FILES["app/src/main/java/com/hesabyar/app/CategoryAdapter.java"] = r"""package com.hesabyar.app;
+
+          import android.content.Context;
+          import android.view.LayoutInflater;
+          import android.view.View;
+          import android.view.ViewGroup;
+          import android.widget.TextView;
+
+          import androidx.annotation.NonNull;
+          import androidx.recyclerview.widget.RecyclerView;
+
+          import java.util.ArrayList;
+          import java.util.List;
+
+          public class CategoryAdapter extends RecyclerView.Adapter<CategoryAdapter.VH> {
+
+              public interface Listener {
+                  void onDelete(Category c);
+              }
+
+              private final Context context;
+              private final Listener listener;
+              private final List<Category> items = new ArrayList<>();
+
+              public CategoryAdapter(Context context, Listener listener) {
+                  this.context = context;
+                  this.listener = listener;
+              }
+
+              public void submit(List<Category> list) {
+                  items.clear();
+                  items.addAll(list);
+                  notifyDataSetChanged();
+              }
+
+              public int itemCount() {
+                  return items.size();
+              }
+
+              @NonNull
+              @Override
+              public VH onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
+                  View v = LayoutInflater.from(parent.getContext()).inflate(R.layout.item_category, parent, false);
+                  return new VH(v);
+              }
+
+              @Override
+              public void onBindViewHolder(@NonNull VH h, int position) {
+                  final Category c = items.get(position);
+                  h.name.setText(c.name);
+                  h.type.setText(c.type == Db.TYPE_INCOME ? context.getString(R.string.cat_income_label) : context.getString(R.string.cat_expense_label));
+                  h.delete.setOnClickListener(new View.OnClickListener() {
+                      @Override
+                      public void onClick(View v) {
+                          listener.onDelete(c);
+                      }
+                  });
+              }
+
+              @Override
+              public int getItemCount() {
+                  return items.size();
+              }
+
+              static class VH extends RecyclerView.ViewHolder {
+                  final TextView name;
+                  final TextView type;
+                  final View delete;
+
+                  VH(View v) {
+                      super(v);
+                      name = v.findViewById(R.id.txtName);
+                      type = v.findViewById(R.id.txtType);
+                      delete = v.findViewById(R.id.btnDelete);
+                  }
+              }
+          }
+          """
+
+          FILES["app/src/main/java/com/hesabyar/app/MainActivity.java"] = r"""package com.hesabyar.app;
+
+          import android.content.Intent;
+          import android.os.Bundle;
+          import android.view.View;
+          import android.widget.TextView;
+
+          import androidx.appcompat.app.AppCompatActivity;
+          import androidx.recyclerview.widget.LinearLayoutManager;
+          import androidx.recyclerview.widget.RecyclerView;
+
+          import com.google.android.material.floatingactionbutton.FloatingActionButton;
+
+          import java.util.List;
+
+          public class MainActivity extends AppCompatActivity {
+
+              private TextView txtBalance;
+              private TextView txtIncome;
+              private TextView txtExpense;
+              private TextView txtMonthTitle;
+              private TextView txtEmpty;
+              private TransactionAdapter adapter;
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  setContentView(R.layout.activity_main);
+
+                  txtBalance = findViewById(R.id.txtBalance);
+                  txtIncome = findViewById(R.id.txtIncomeValue);
+                  txtExpense = findViewById(R.id.txtExpenseValue);
+                  txtMonthTitle = findViewById(R.id.txtMonthTitle);
+                  txtEmpty = findViewById(R.id.txtEmpty);
+
+                  RecyclerView list = findViewById(R.id.listRecent);
+                  adapter = new TransactionAdapter(this, new TransactionAdapter.Listener() {
+                      @Override
+                      public void onOpen(Transaction t) {
+                          startActivity(AddEditActivity.intent(MainActivity.this, t.id));
+                      }
+                  });
+                  list.setLayoutManager(new LinearLayoutManager(this));
+                  list.setNestedScrollingEnabled(false);
+                  list.setAdapter(adapter);
+
+                  findViewById(R.id.btnSettings).setOnClickListener(new View.OnClickListener() {
+                      @Override
+                      public void onClick(View v) {
+                          startActivity(new Intent(MainActivity.this, SettingsActivity.class));
+                      }
+                  });
+                  findViewById(R.id.btnTransactions).setOnClickListener(new View.OnClickListener() {
+                      @Override
+                      public void onClick(View v) {
+                          startActivity(new Intent(MainActivity.this, TransactionsActivity.class));
+                      }
+                  });
+                  findViewById(R.id.btnReports).setOnClickListener(new View.OnClickListener() {
+                      @Override
+                      public void onClick(View v) {
+                          startActivity(new Intent(MainActivity.this, ReportsActivity.class));
+                      }
+                  });
+                  findViewById(R.id.btnCategories).setOnClickListener(new View.OnClickListener() {
+                      @Override
+                      public void onClick(View v) {
+                          startActivity(new Intent(MainActivity.this, CategoriesActivity.class));
+                      }
+                  });
+                  findViewById(R.id.btnSeeAll).setOnClickListener(new View.OnClickListener() {
+                      @Override
+                      public void onClick(View v) {
+                          startActivity(new Intent(MainActivity.this, TransactionsActivity.class));
+                      }
+                  });
+                  FloatingActionButton fab = findViewById(R.id.fab);
+                  fab.setOnClickListener(new View.OnClickListener() {
+                      @Override
+                      public void onClick(View v) {
+                          startActivity(AddEditActivity.intent(MainActivity.this, -1));
+                      }
+                  });
+              }
+
+              @Override
+              protected void onResume() {
+                  super.onResume();
+                  refresh();
+              }
+
+              private void refresh() {
+                  Db db = Db.get(this);
+                  int[] now = Fmt.jalaliOf(System.currentTimeMillis());
+                  long from = Fmt.startOfJalaliMonth(now[0], now[1]);
+                  long to = Fmt.endOfJalaliMonth(now[0], now[1]);
+                  long income = db.sum(Db.TYPE_INCOME, from, to);
+                  long expense = db.sum(Db.TYPE_EXPENSE, from, to);
+
+                  txtMonthTitle.setText(getString(R.string.current_month) + "  •  " + Fmt.monthNameFa(System.currentTimeMillis()));
+                  txtBalance.setText(Fmt.moneyUnit(this, income - expense));
+                  txtIncome.setText(Fmt.moneyUnit(this, income));
+                  txtExpense.setText(Fmt.moneyUnit(this, expense));
+
+                  List<Transaction> recent = db.query(null, null, null, null, 6);
+                  adapter.submit(recent);
+                  txtEmpty.setVisibility(recent.isEmpty() ? View.VISIBLE : View.GONE);
+              }
+          }
+          """
+
+          FILES["app/src/main/java/com/hesabyar/app/TransactionsActivity.java"] = r"""package com.hesabyar.app;
+
+          import android.os.Bundle;
+          import android.text.Editable;
+          import android.text.TextWatcher;
+          import android.view.View;
+          import android.widget.EditText;
+
+          import androidx.appcompat.app.AppCompatActivity;
+          import androidx.recyclerview.widget.LinearLayoutManager;
+          import androidx.recyclerview.widget.RecyclerView;
+
+          import com.google.android.material.appbar.MaterialToolbar;
+          import com.google.android.material.chip.ChipGroup;
+
+          import java.util.List;
+
+          public class TransactionsActivity extends AppCompatActivity {
+
+              private TransactionAdapter adapter;
+              private EditText inputSearch;
+              private Integer filterType = null;
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  setContentView(R.layout.activity_transactions);
+
+                  MaterialToolbar toolbar = findViewById(R.id.toolbar);
+                  toolbar.setNavigationOnClickListener(v -> finish());
+
+                  inputSearch = findViewById(R.id.inputSearch);
+                  inputSearch.addTextChangedListener(new TextWatcher() {
+                      @Override
+                      public void beforeTextChanged(CharSequence s, int a, int b, int c) {
+                      }
+
+                      @Override
+                      public void onTextChanged(CharSequence s, int a, int b, int c) {
+                      }
+
+                      @Override
+                      public void afterTextChanged(Editable s) {
+                          reload();
+                      }
+                  });
+
+                  ChipGroup chipGroup = findViewById(R.id.chipGroup);
+                  chipGroup.setOnCheckedStateChangeListener(new ChipGroup.OnCheckedStateChangeListener() {
+                      @Override
+                      public void onCheckedChanged(ChipGroup group, List<Integer> checkedIds) {
+                          if (checkedIds == null || checkedIds.isEmpty()) {
+                              filterType = null;
+                          } else {
+                              int id = checkedIds.get(0);
+                              if (id == R.id.chipIncome) {
+                                  filterType = Db.TYPE_INCOME;
+                              } else if (id == R.id.chipExpense) {
+                                  filterType = Db.TYPE_EXPENSE;
+                              } else {
+                                  filterType = null;
+                              }
+                          }
+                          reload();
+                      }
+                  });
+
+                  RecyclerView list = findViewById(R.id.list);
+                  adapter = new TransactionAdapter(this, new TransactionAdapter.Listener() {
+                      @Override
+                      public void onOpen(Transaction t) {
+                          startActivity(AddEditActivity.intent(TransactionsActivity.this, t.id));
+                      }
+                  });
+                  list.setLayoutManager(new LinearLayoutManager(this));
+                  list.setAdapter(adapter);
+              }
+
+              @Override
+              protected void onResume() {
+                  super.onResume();
+                  reload();
+              }
+
+              private void reload() {
+                  String q = inputSearch.getText() == null ? null : inputSearch.getText().toString();
+                  boolean hasQuery = q != null && q.trim().length() > 0;
+                  List<Transaction> items = Db.get(this).query(filterType, hasQuery ? q.trim() : null, null, null, null);
+                  adapter.submit(items);
+                  findViewById(R.id.txtEmpty).setVisibility(items.isEmpty() ? View.VISIBLE : View.GONE);
+              }
+          }
+          """
+
+          FILES["app/src/main/java/com/hesabyar/app/AddEditActivity.java"] = r"""package com.hesabyar.app;
+
+          import android.content.Context;
+          import android.content.Intent;
+          import android.os.Bundle;
+          import android.view.View;
+          import android.widget.ArrayAdapter;
+          import android.widget.Toast;
+
+          import androidx.appcompat.app.AlertDialog;
+          import androidx.appcompat.app.AppCompatActivity;
+
+          import com.google.android.material.appbar.MaterialToolbar;
+          import com.google.android.material.button.MaterialButton;
+          import com.google.android.material.button.MaterialButtonToggleGroup;
+          import com.google.android.material.textfield.MaterialAutoCompleteTextView;
+          import com.google.android.material.textfield.TextInputEditText;
+
+          import java.util.ArrayList;
+          import java.util.Calendar;
+          import java.util.List;
+
+          public class AddEditActivity extends AppCompatActivity {
+
+              private MaterialButtonToggleGroup typeGroup;
+              private TextInputEditText inputAmount;
+              private TextInputEditText inputTitle;
+              private TextInputEditText inputNote;
+              private MaterialAutoCompleteTextView inputCategory;
+              private MaterialButton btnDate;
+              private MaterialButton btnSave;
+              private MaterialButton btnDelete;
+
+              private long txId = -1;
+              private long dateMillis = System.currentTimeMillis();
+
+              public static Intent intent(Context context, long id) {
+                  Intent i = new Intent(context, AddEditActivity.class);
+                  i.putExtra("id", id);
+                  return i;
+              }
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  setContentView(R.layout.activity_add_edit);
+
+                  MaterialToolbar toolbar = findViewById(R.id.toolbar);
+                  toolbar.setNavigationOnClickListener(v -> finish());
+
+                  typeGroup = findViewById(R.id.typeGroup);
+                  inputAmount = findViewById(R.id.inputAmount);
+                  inputTitle = findViewById(R.id.inputTitle);
+                  inputNote = findViewById(R.id.inputNote);
+                  inputCategory = findViewById(R.id.inputCategory);
+                  btnDate = findViewById(R.id.btnDate);
+                  btnSave = findViewById(R.id.btnSave);
+                  btnDelete = findViewById(R.id.btnDelete);
+
+                  typeGroup.addOnButtonCheckedListener((group, checkedId, isChecked) -> {
+                      if (isChecked) reloadCategories();
+                  });
+                  btnDate.setOnClickListener(v -> pickDate());
+                  btnSave.setOnClickListener(v -> save());
+                  btnDelete.setOnClickListener(v -> confirmDelete());
+
+                  txId = getIntent().getLongExtra("id", -1);
+                  if (txId > 0) {
+                      toolbar.setTitle(R.string.edit_title);
+                      Transaction t = Db.get(this).getTransaction(txId);
+                      if (t != null) {
+                          dateMillis = t.date;
+                          inputTitle.setText(t.title);
+                          inputAmount.setText(String.valueOf(t.amount));
+                          inputNote.setText(t.note);
+                          typeGroup.check(t.type == Db.TYPE_INCOME ? R.id.btnTypeIncome : R.id.btnTypeExpense);
+                          inputCategory.setText(t.category, false);
+                          btnDelete.setVisibility(View.VISIBLE);
+                      }
+                  } else {
+                      typeGroup.check(R.id.btnTypeExpense);
+                  }
+                  updateDateLabel();
+              }
+
+              private int currentType() {
+                  return typeGroup.getCheckedButtonId() == R.id.btnTypeIncome ? Db.TYPE_INCOME : Db.TYPE_EXPENSE;
+              }
+
+              private void reloadCategories() {
+                  List<Category> cats = Db.get(this).categories(currentType());
+                  List<String> names = new ArrayList<>();
+                  for (Category c : cats) names.add(c.name);
+                  inputCategory.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_list_item_1, names));
+              }
+
+              private void updateDateLabel() {
+                  btnDate.setText(getString(R.string.date_hint) + ": " + Fmt.dateFa(dateMillis));
+              }
+
+              // انتخابگر تاریخ کاملاً شمسی
+              private void pickDate() {
+                  int[] j = Fmt.jalaliOf(dateMillis);
+                  new JalaliDatePickerDialog(this, j[0], j[1], j[2], new JalaliDatePickerDialog.Listener() {
+                      @Override
+                      public void onDateSet(int y, int m, int d) {
+                          int[] g = Fmt.toGregorian(y, m, d);
+                          Calendar cal = Calendar.getInstance();
+                          cal.clear();
+                          cal.set(g[0], g[1] - 1, g[2], 12, 0, 0);
+                          dateMillis = cal.getTimeInMillis();
+                          updateDateLabel();
+                      }
+                  });
+              }
+
+              private void save() {
+                  String amountText = inputAmount.getText() == null ? "" : inputAmount.getText().toString().trim();
+                  String title = inputTitle.getText() == null ? "" : inputTitle.getText().toString().trim();
+                  String category = inputCategory.getText() == null ? "" : inputCategory.getText().toString().trim();
+                  String note = inputNote.getText() == null ? "" : inputNote.getText().toString().trim();
+
+                  long amount = 0;
+                  try {
+                      amount = Long.parseLong(amountText);
+                  } catch (NumberFormatException e) {
+                      amount = 0;
+                  }
+                  if (amount <= 0) {
+                      Toast.makeText(this, R.string.error_amount, Toast.LENGTH_SHORT).show();
+                      return;
+                  }
+                  if (title.length() == 0) {
+                      Toast.makeText(this, R.string.error_title, Toast.LENGTH_SHORT).show();
+                      return;
+                  }
+
+                  Db db = Db.get(this);
+                  if (txId > 0) {
+                      db.updateTransaction(txId, title, amount, currentType(), category, dateMillis, note);
+                  } else {
+                      db.addTransaction(title, amount, currentType(), category, dateMillis, note);
+                  }
+                  Toast.makeText(this, R.string.saved, Toast.LENGTH_SHORT).show();
+                  finish();
+              }
+
+              private void confirmDelete() {
+                  new AlertDialog.Builder(this)
+                          .setMessage(R.string.delete_tx_confirm)
+                          .setPositiveButton(R.string.delete, (d, w) -> {
+                              Db.get(this).deleteTransaction(txId);
+                              Toast.makeText(this, R.string.deleted, Toast.LENGTH_SHORT).show();
+                              finish();
+                          })
+                          .setNegativeButton(R.string.cancel, null)
+                          .show();
+              }
+          }
+          """
+
+          FILES["app/src/main/java/com/hesabyar/app/JalaliDatePickerDialog.java"] = r"""package com.hesabyar.app;
+
+          import android.app.Activity;
+          import android.content.Context;
+          import android.graphics.Typeface;
+          import android.view.Gravity;
+          import android.view.View;
+          import android.view.ViewGroup;
+          import android.view.Window;
+          import android.widget.LinearLayout;
+          import android.widget.TextView;
+
+          import androidx.appcompat.app.AlertDialog;
+          import androidx.core.content.ContextCompat;
+
+          import com.google.android.material.button.MaterialButton;
+
+          import java.util.Calendar;
+
+          public class JalaliDatePickerDialog {
+
+              public interface Listener {
+                  void onDateSet(int jy, int jm, int jd);
+              }
+
+              private final Context context;
+              private final AlertDialog dialog;
+              private final TextView title;
+              private final LinearLayout grid;
+              private final Listener listener;
+
+              private int vy;
+              private int vm;
+              private int sy;
+              private int sm;
+              private int sd;
+
+              public JalaliDatePickerDialog(Activity activity, int jy, int jm, int jd, Listener listener) {
+                  this.context = activity;
+                  this.listener = listener;
+                  this.vy = jy;
+                  this.vm = jm;
+                  this.sy = jy;
+                  this.sm = jm;
+                  this.sd = jd;
+
+                  int pad = dp(16);
+
+                  LinearLayout root = new LinearLayout(context);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setPadding(pad, pad, pad, pad);
+                  root.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+                  root.setBackgroundColor(ContextCompat.getColor(context, R.color.surface));
+
+                  LinearLayout header = new LinearLayout(context);
+                  header.setOrientation(LinearLayout.HORIZONTAL);
+                  header.setGravity(Gravity.CENTER_VERTICAL);
+                  root.addView(header, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+                  MaterialButton prev = new MaterialButton(context, null, R.attr.borderlessButtonStyle);
+                  prev.setText("‹");
+                  prev.setTextSize(20);
+                  header.addView(prev, new LinearLayout.LayoutParams(dp(48), ViewGroup.LayoutParams.WRAP_CONTENT));
+
+                  title = new TextView(context);
+                  title.setGravity(Gravity.CENTER);
+                  title.setTypeface(null, Typeface.BOLD);
+                  title.setTextSize(16);
+                  title.setTextColor(ContextCompat.getColor(context, R.color.textPrimary));
+                  header.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                  MaterialButton next = new MaterialButton(context, null, R.attr.borderlessButtonStyle);
+                  next.setText("›");
+                  next.setTextSize(20);
+                  header.addView(next, new LinearLayout.LayoutParams(dp(48), ViewGroup.LayoutParams.WRAP_CONTENT));
+
+                  LinearLayout weekdays = new LinearLayout(context);
+                  weekdays.setOrientation(LinearLayout.HORIZONTAL);
+                  weekdays.setPadding(0, dp(10), 0, dp(2));
+                  String[] wd = {"ش", "ی", "د", "س", "چ", "پ", "ج"};
+                  for (int i = 0; i < 7; i++) {
+                      TextView w = new TextView(context);
+                      w.setText(wd[i]);
+                      w.setGravity(Gravity.CENTER);
+                      w.setTextSize(12);
+                      w.setTextColor(ContextCompat.getColor(context, R.color.textSecondary));
+                      weekdays.addView(w, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                  }
+                  root.addView(weekdays, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+                  grid = new LinearLayout(context);
+                  grid.setOrientation(LinearLayout.VERTICAL);
+                  root.addView(grid, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+                  LinearLayout footer = new LinearLayout(context);
+                  footer.setOrientation(LinearLayout.HORIZONTAL);
+                  footer.setGravity(Gravity.CENTER_VERTICAL);
+                  footer.setPadding(0, dp(10), 0, 0);
+
+                  TextView today = new TextView(context);
+                  today.setText(R.string.today);
+                  today.setTextSize(14);
+                  today.setTextColor(ContextCompat.getColor(context, R.color.accent));
+                  today.setPadding(0, dp(10), dp(16), dp(10));
+                  today.setOnClickListener(new View.OnClickListener() {
+                      @Override
+                      public void onClick(View v) {
+                          int[] now = Fmt.jalaliOf(System.currentTimeMillis());
+                          sy = now[0];
+                          sm = now[1];
+                          sd = now[2];
+                          vy = sy;
+                          vm = sm;
+                          render();
+                      }
+                  });
+                  footer.addView(today);
+
+                  View spacer = new View(context);
+                  footer.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+
+                  MaterialButton ok = new MaterialButton(context);
+                  ok.setText(R.string.ok);
+                  ok.setOnClickListener(new View.OnClickListener() {
+                      @Override
+                      public void onClick(View v) {
+                          listener.onDateSet(sy, sm, sd);
+                          dialog.dismiss();
+                      }
+                  });
+                  footer.addView(ok, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                  root.addView(footer, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+                  prev.setOnClickListener(new View.OnClickListener() {
+                      @Override
+                      public void onClick(View v) {
+                          vm--;
+                          if (vm < 1) {
+                              vm = 12;
+                              vy--;
+                          }
+                          render();
+                      }
+                  });
+                  next.setOnClickListener(new View.OnClickListener() {
+                      @Override
+                      public void onClick(View v) {
+                          vm++;
+                          if (vm > 12) {
+                              vm = 1;
+                              vy++;
+                          }
+                          render();
+                      }
+                  });
+
+                  dialog = new AlertDialog.Builder(activity)
+                          .setView(root)
+                          .create();
+                  render();
+                  dialog.show();
+                  Window window = dialog.getWindow();
+                  if (window != null) {
+                      window.setLayout(dp(320), ViewGroup.LayoutParams.WRAP_CONTENT);
+                  }
+              }
+
+              private void render() {
+                  title.setText(Fmt.JMONTHS[vm - 1] + " " + Fmt.fa(String.valueOf(vy)));
+                  grid.removeAllViews();
+
+                  int[] g = Fmt.toGregorian(vy, vm, 1);
+                  Calendar c = Calendar.getInstance();
+                  c.clear();
+                  c.set(g[0], g[1] - 1, g[2], 12, 0, 0);
+                  int dow = c.get(Calendar.DAY_OF_WEEK);
+                  int offset = dow % 7;
+
+                  int days = Fmt.daysInJalaliMonth(vy, vm);
+                  int[] now = Fmt.jalaliOf(System.currentTimeMillis());
+
+                  LinearLayout row = null;
+                  for (int i = 0; i < offset; i++) {
+                      if (i % 7 == 0) {
+                          row = newRow();
+                      }
+                      addCell(row, 0, false, now);
+                  }
+                  for (int d = 1; d <= days; d++) {
+                      if ((offset + d - 1) % 7 == 0) {
+                          row = newRow();
+                      }
+                      addCell(row, d, true, now);
+                  }
+                  int trailing = (7 - ((offset + days) % 7)) % 7;
+                  for (int i = 0; i < trailing; i++) {
+                      addCell(row, 0, false, now);
+                  }
+              }
+
+              private LinearLayout newRow() {
+                  LinearLayout row = new LinearLayout(context);
+                  row.setOrientation(LinearLayout.HORIZONTAL);
+                  grid.addView(row, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                  return row;
+              }
+
+              private void addCell(final LinearLayout row, final int day, final boolean real, final int[] now) {
+                  final TextView cell = new TextView(context);
+                  cell.setGravity(Gravity.CENTER);
+                  cell.setTextSize(14);
+                  LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(38), 1f);
+                  int m = dp(2);
+                  lp.setMargins(m, m, m, m);
+                  row.addView(cell, lp);
+                  if (!real) {
+                      return;
+                  }
+                  boolean isSel = day == sd && vm == sm && vy == sy;
+                  boolean isToday = day == now[2] && vm == now[1] && vy == now[0];
+                  cell.setText(Fmt.fa(String.valueOf(day)));
+                  if (isSel) {
+                      cell.setTypeface(null, Typeface.BOLD);
+                      cell.setTextColor(ContextCompat.getColor(context, R.color.onAccent));
+                      cell.setBackgroundResource(R.drawable.bg_day_selected);
+                  } else if (isToday) {
+                      cell.setTypeface(null, Typeface.BOLD);
+                      cell.setTextColor(ContextCompat.getColor(context, R.color.accent));
+                  } else {
+                      cell.setTypeface(null, Typeface.NORMAL);
+                      cell.setTextColor(ContextCompat.getColor(context, R.color.textPrimary));
+                  }
+                  cell.setOnClickListener(new View.OnClickListener() {
+                      @Override
+                      public void onClick(View v) {
+                          sy = vy;
+                          sm = vm;
+                          sd = day;
+                          render();
+                      }
+                  });
+              }
+
+              private int dp(int v) {
+                  return Math.round(v * context.getResources().getDisplayMetrics().density);
+              }
+          }
+          """
+
+          FILES["app/src/main/java/com/hesabyar/app/ReportsActivity.java"] = r"""package com.hesabyar.app;
+
+          import android.os.Bundle;
+          import android.view.LayoutInflater;
+          import android.view.View;
+          import android.widget.LinearLayout;
+          import android.widget.TextView;
+
+          import androidx.appcompat.app.AppCompatActivity;
+
+          import com.google.android.material.appbar.MaterialToolbar;
+
+          import java.util.List;
+          import java.util.Locale;
+
+          public class ReportsActivity extends AppCompatActivity {
+
+              private TextView txtMonth;
+              private TextView txtIncome;
+              private TextView txtExpense;
+              private TextView txtNet;
+              private TextView txtNoData;
+              private BarChartView chart;
+              private LinearLayout catContainer;
+
+              private int jy;
+              private int jm;
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  setContentView(R.layout.activity_reports
